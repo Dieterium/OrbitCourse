@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -24,10 +24,22 @@ public class OrbitView : MonoBehaviour
     [SerializeField] private Transform SpaseShip2_red;
     [SerializeField] private float simulatedSecondsPerSecond = 5000000f;
 
+    private readonly SimulationClock _chasy = new SimulationClock();
+    private double _tempBeforePause;
     private Star _sun;
 
     private readonly Dictionary<Planet, Transform> _planetModels = new Dictionary<Planet, Transform>();
     private readonly Dictionary<Planet, float> _planetDistances = new Dictionary<Planet, float>();
+    private readonly List<Orbit> _orbits = new List<Orbit>();
+    private Transform _orbitLines;
+    private Transform _planetOrbitLines;
+    private Material _orbitMaterial;
+
+    public IReadOnlyList<Orbit> Orbits
+    {
+        get { return _orbits; }
+    }
+
     private Planet _earth;
     private Sputnicplanet _moon;
     private Spacecraft _ship1;
@@ -44,94 +56,382 @@ public class OrbitView : MonoBehaviour
             return;
         }
 
-        Star sun = new Star(1, 1.99e30, 696000, "Солнце");
-
-        StateVector earthStart = new StateVector(
-            new Vector2D(149600000, 0),
-            new Vector2D(0, 29.8));
-
-        Planet earth = new Planet(
-            2, 5.97217e24, 6371, "Земля", new Orbit(sun, earthStart));
-        _sun = sun;
-        sun.AddOrbBody(earth);
-        _earth = earth;
-        _earth.AngularSpeed = -0.00015;
+        _chasy.SetTemp(simulatedSecondsPerSecond);
+        _tempBeforePause = Math.Max(1, simulatedSecondsPerSecond);
         CreateSolarSystem();
+        CreateEarthBodies();
+        DrawOrbit();
+        DrawSolarSystem();
+        DrawEarthBodies();
+    }
 
-        double moonSpeedKmS = Math.Sqrt(Orbit.G * earth.Massa / MoonOrbitKm);
+    private void Update()
+    {
+        if (_earth == null || _chasy.Mnozhitel == 0)
+        {
+            return;
+        }
+
+        double previousTime = _chasy.TimeSek;
+        _chasy.Step(Time.unscaledDeltaTime);
+        double elapsed = _chasy.TimeSek - previousTime;
+        UpdateSolarSystem(elapsed);
+        UpdateEarthBodies(elapsed);
+        DrawSolarSystem();
+        DrawEarthBodies();
+    }
+
+    private void OnGUI()
+    {
+        if (_earth == null)
+        {
+            return;
+        }
+
+        GUILayout.BeginArea(new Rect(12, 12, 494, 130), GUI.skin.box);
+        double speed = _chasy.Mnozhitel;
+        if (speed == 0)
+        {
+            speed = _tempBeforePause;
+        }
+        GUILayout.Label("Скорость: " + speed.ToString("0.##") + "×    Время: "
+            + _chasy.TimeSek.ToString("0") + " с");
+        GUILayout.BeginHorizontal();
+        string pauseText = "Пауза";
+        if (_chasy.Mnozhitel == 0)
+        {
+            pauseText = "Продолжить";
+        }
+        if (GUILayout.Button(pauseText, GUILayout.Height(42)))
+        {
+            if (_chasy.Mnozhitel == 0)
+            {
+                _chasy.SetTemp(_tempBeforePause);
+            }
+            else
+            {
+                _tempBeforePause = _chasy.Mnozhitel;
+                _chasy.SetTemp(0);
+            }
+        }
+        if (GUILayout.Button("Медленнее ÷2", GUILayout.Height(42)))
+        {
+            speed = Math.Max(1, speed / 2);
+            _tempBeforePause = speed;
+            if (_chasy.Mnozhitel > 0)
+            {
+                _chasy.SetTemp(speed);
+            }
+        }
+        if (GUILayout.Button("Быстрее ×2", GUILayout.Height(42)))
+        {
+            speed = Math.Min(5000000, speed * 2);
+            _tempBeforePause = speed;
+            if (_chasy.Mnozhitel > 0)
+            {
+                _chasy.SetTemp(speed);
+            }
+        }
+        GUILayout.EndHorizontal();
+        GUILayout.EndArea();
+    }
+
+    private void CreateSolarSystem()
+    {
+        _sun = new Star(1, 1.99e30, 696000, "Солнце");
+        _sun.AngularSpeed = 0.00017;
+
+        // Расстояния для расчёта — в км, последнее число — радиус орбиты на экране.
+        AddPlanet(mercuryModel, "Mercury", 10, 3.30e23, 2440, 57910000, 12f);
+        AddPlanet(venusModel, "Venus", 11, 4.87e24, 6052, 108200000, 18f);
+        _earth = AddPlanet(earthModel, "Земля", 2, 5.97217e24, 6371, 149600000, 26f, 29.8);
+        _earth.AngularSpeed = -0.00015;
+        AddPlanet(marsModel, "Mars", 12, 6.42e23, 3390, 227940000, 36f);
+        AddPlanet(jupiterModel, "Jupiter", 13, 1.898e27, 69911, 778600000, 48f);
+        AddPlanet(saturnModel, "Saturn", 14, 5.68e26, 58232, 1433500000, 64f);
+        AddPlanet(uranusModel, "Uranus", 15, 8.68e25, 25362, 2872500000, 82f);
+        AddPlanet(neptuneModel, "Neptune", 16, 1.024e26, 24622, 4495100000, 100f);
+    }
+
+    private Planet AddPlanet(Transform model, string name, int id, double massa, double radius,
+        double distanceKm, float sceneDistance, double speed = 0)
+    {
+        if (speed == 0)
+        {
+            speed = Math.Sqrt(Orbit.G * _sun.Massa / distanceKm);
+        }
+        StateVector start = new StateVector(
+            new Vector2D(distanceKm, 0),
+            new Vector2D(0, speed));
+        Planet planet = new Planet(id, massa, radius, name, new Orbit(_sun, start));
+        planet.AngularSpeed = 0.00015;
+        _sun.AddOrbBody(planet);
+        _planetModels.Add(planet, model);
+        _planetDistances.Add(planet, sceneDistance);
+        return planet;
+    }
+
+    private void CreateEarthBodies()
+    {
+        double moonSpeedKmS = Math.Sqrt(Orbit.G * _earth.Massa / MoonOrbitKm);
 
         StateVector moonStart = new StateVector(
             new Vector2D(MoonOrbitKm, 0),
             new Vector2D(0, moonSpeedKmS));
 
         _moon = new Sputnicplanet(
-            3, 7.35e22, 1737, "Луна", new Orbit(earth, moonStart));
-        earth.AddOrbBodySputnicplanet(_moon);
+            3, 7.35e22, 1737, "Луна", new Orbit(_earth, moonStart));
+        _earth.AddOrbBodySputnicplanet(_moon);
         _moon.AngularSpeed = -0.0001525;
 
-        double spaceShip1KmS = Math.Sqrt(Orbit.G * earth.Massa / spaceShip1Km);
+        double spaceShip1KmS = Math.Sqrt(Orbit.G * _earth.Massa / spaceShip1Km);
 
         StateVector spaceShip1Start = new StateVector(
             new Vector2D(spaceShip1Km, 0),
             new Vector2D(0, spaceShip1KmS));
 
         _ship1 = new Spacecraft(
-            4, 100000, 20, "Большой синий корабль", new Orbit(earth, spaceShip1Start));
-        earth.AddOrbBodySpacecraft(_ship1);
+            4, 100000, 20, "Большой синий корабль", new Orbit(_earth, spaceShip1Start));
+        _earth.AddOrbBodySpacecraft(_ship1);
         _ship1.AngularSpeed = 0.0001;
 
-        double spaceShip2KmS = Math.Sqrt(Orbit.G * earth.Massa / spaceShip2Km) * 1.1;
+        double spaceShip2KmS = Math.Sqrt(Orbit.G * _earth.Massa / spaceShip2Km) * 1.1;
 
         StateVector spaceShip2Start = new StateVector(
             new Vector2D(spaceShip2Km, 0),
             new Vector2D(0, spaceShip2KmS));
 
         _ship2 = new Spacecraft(
-            5, 70000, 15, "Маленький красный корабль", new Orbit(earth, spaceShip2Start));
-        earth.AddOrbBodySpacecraft(_ship2);
+            5, 70000, 15, "Маленький красный корабль", new Orbit(_earth, spaceShip2Start));
+        _earth.AddOrbBodySpacecraft(_ship2);
         _ship2.AngularSpeed = -0.00008;
 
-        foreach (var sp in earth.orbBodsySputnicplanet)
-        {
-            DrawMoon(sp);
-        }
+    }
 
-        foreach (var craft in earth.orbBodysSpacecraft)
+    private void UpdateBody(OrbBody body, double elapsed)
+    {
+        StateVector current = new StateVector(new Vector2D(body.X, body.Y), body.V);
+        StateVector next = body.Orbit.Advance(current, elapsed);
+        body.UpdateState(next.CoordinatKm, next.SpeedKm);
+    }
+
+    private void UpdateSolarSystem(double elapsed)
+    {
+        RotateBody(sunModel, _sun, elapsed);
+        foreach (var item in _planetModels)
         {
-            DrawShip(craft);
+            UpdateBody(item.Key, elapsed);
+            RotateBody(item.Value, item.Key, elapsed);
         }
     }
 
-    private void Update()
+    private void UpdateEarthBodies(double elapsed)
     {
-        if (_earth == null || simulatedSecondsPerSecond <= 0)
+        foreach (Sputnicplanet sp in _earth.orbBodsySputnicplanet)
         {
-            return;
+            UpdateBody(sp, elapsed);
         }
-
-        double elapsed = (double)Time.deltaTime * simulatedSecondsPerSecond;
-        UpdateSolarSystem(elapsed);
-        RotateBody(earthModel, _earth, elapsed);
+        foreach (Spacecraft craft in _earth.orbBodysSpacecraft)
+        {
+            UpdateBody(craft, elapsed);
+        }
         RotateBody(moonModel, _moon, elapsed);
         RotateBody(SpaseShip1_blue, _ship1, elapsed);
         RotateBody(SpaseShip2_red, _ship2, elapsed);
+    }
 
+    private void DrawEarthBodies()
+    {
+        if (_orbitLines != null)
+        {
+            _orbitLines.position = earthModel.position;
+        }
         foreach (Sputnicplanet sp in _earth.orbBodsySputnicplanet)
         {
-            StateVector current = new StateVector(new Vector2D(sp.X, sp.Y), sp.V);
-            StateVector next = sp.Orbit.Advance(current, elapsed);
-            sp.UpdateState(next.CoordinatKm, next.SpeedKm);
             DrawMoon(sp);
         }
-
         foreach (Spacecraft craft in _earth.orbBodysSpacecraft)
         {
-            StateVector current = new StateVector(new Vector2D(craft.X, craft.Y), craft.V);
-            StateVector next = craft.Orbit.Advance(current, elapsed);
-            craft.UpdateState(next.CoordinatKm, next.SpeedKm);
             DrawShip(craft);
         }
     }
+
+    public void DrawOrbit()
+    {
+        if (_earth == null)
+        {
+            return;
+        }
+        if (_orbitLines != null)
+        {
+            _orbitLines.gameObject.SetActive(false);
+            Destroy(_orbitLines.gameObject);
+        }
+
+        if (_planetOrbitLines != null)
+        {
+            _planetOrbitLines.gameObject.SetActive(false);
+            Destroy(_planetOrbitLines.gameObject);
+        }
+        _orbits.Clear();
+        _orbitMaterial = Resources.Load<Material>("OrbitLine");
+        if (_orbitMaterial == null)
+        {
+            Debug.LogError("Не найден материал Resources/OrbitLine.", this);
+            return;
+        }
+
+        _orbitLines = new GameObject("Orbits").transform;
+        _orbitLines.SetParent(transform, true);
+        _orbitLines.position = earthModel.position;
+        _planetOrbitLines = new GameObject("Planet Orbits").transform;
+        _planetOrbitLines.SetParent(transform, true);
+        _planetOrbitLines.position = sunModel.position;
+
+        foreach (var item in _planetModels)
+        {
+            Planet planet = item.Key;
+            Vector2D start = planet.Orbit.Start.CoordinatKm;
+            double distance = Math.Sqrt(start.X * start.X + start.Y * start.Y);
+            double scale = _planetDistances[planet] / distance;
+            DrawOrbit(planet, new Color(0.65f, 0.65f, 0.7f), _planetOrbitLines, scale, 0.04f);
+        }
+
+        foreach (Sputnicplanet sp in _earth.orbBodsySputnicplanet)
+        {
+            DrawOrbit(sp, new Color(0.65f, 0.65f, 0.7f), _orbitLines, SceneUnitsPerKm, 0.015f);
+        }
+        foreach (Spacecraft craft in _earth.orbBodysSpacecraft)
+        {
+            Color color = new Color(0.2f, 0.65f, 1f);
+            if (craft == _ship2)
+            {
+                color = new Color(1f, 0.25f, 0.15f);
+            }
+            DrawOrbit(craft, color, _orbitLines, SceneUnitsPerKm, 0.015f);
+        }
+    }
+
+    private void DrawOrbit(OrbBody body, Color color, Transform center, double scale, float width)
+    {
+        Orbit orbit = body.Orbit;
+        StateVector state = orbit.Start;
+        Vector2D position = state.CoordinatKm;
+        Vector2D speed = state.SpeedKm;
+        double distance = Math.Sqrt(position.X * position.X + position.Y * position.Y);
+        double mu = Orbit.G * orbit.CentralBody.Massa;
+        double energy = (speed.X * speed.X + speed.Y * speed.Y) / 2 - mu / distance;
+        double momentum = position.X * speed.Y - position.Y * speed.X;
+        if (energy >= 0 || momentum == 0)
+        {
+            Debug.LogWarning("Для этого тела нет замкнутой орбиты: " + body.Specification, this);
+            return;
+        }
+
+        // Геометрия эллипса из начальных координат и скорости.
+        // Время здесь не нужно: даже орбиту Нептуна строим за 256 точек.
+        double speedSquared = speed.X * speed.X + speed.Y * speed.Y;
+        double dot = position.X * speed.X + position.Y * speed.Y;
+        double ex = ((speedSquared - mu / distance) * position.X - dot * speed.X) / mu;
+        double ey = ((speedSquared - mu / distance) * position.Y - dot * speed.Y) / mu;
+        double eccentricity = Math.Sqrt(ex * ex + ey * ey);
+        double axisX = position.X / distance;
+        double axisY = position.Y / distance;
+        if (eccentricity > 1e-8)
+        {
+            axisX = ex / eccentricity;
+            axisY = ey / eccentricity;
+        }
+        double parameter = momentum * momentum / mu;
+        const int pointCount = 256;
+        Vector3[] points = new Vector3[pointCount];
+        for (int i = 0; i < pointCount; i++)
+        {
+            double angle = 2 * Math.PI * i / pointCount;
+            double cos = Math.Cos(angle);
+            double sin = Math.Sin(angle);
+            double radius = parameter / (1 + eccentricity * cos);
+            points[i] = new Vector3(
+                (float)(radius * (axisX * cos - axisY * sin) * scale), 0f,
+                (float)(radius * (axisY * cos + axisX * sin) * scale));
+        }
+
+        GameObject lineObject = new GameObject("Orbit " + body.ID);
+        lineObject.transform.SetParent(center, false);
+        LineRenderer line = lineObject.AddComponent<LineRenderer>();
+        line.sharedMaterial = _orbitMaterial;
+        line.useWorldSpace = false;
+        line.loop = true;
+        line.positionCount = pointCount;
+        line.SetPositions(points);
+        line.startWidth = width;
+        line.endWidth = width;
+        line.startColor = color;
+        line.endColor = color;
+        line.numCornerVertices = 2;
+        line.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        line.receiveShadows = false;
+        _orbits.Add(orbit);
+    }
+
+    private Vector3 PlanetOffset(Planet planet)
+    {
+        Vector2D start = planet.Orbit.Start.CoordinatKm;
+        double startDistance = Math.Sqrt(start.X * start.X + start.Y * start.Y);
+        double scale = _planetDistances[planet] / startDistance;
+        return new Vector3((float)(planet.X * scale), 0f,
+            (float)(planet.Y * scale));
+    }
+
+    private void DrawSolarSystem()
+    {
+        // Солнце — неподвижный центр, все планеты движутся относительно него.
+        Vector3 sunPosition = sunModel.position;
+        if (_planetOrbitLines != null)
+        {
+            _planetOrbitLines.position = sunPosition;
+        }
+        foreach (var item in _planetModels)
+        {
+            if (item.Value != null)
+            {
+                item.Value.position = sunPosition + PlanetOffset(item.Key);
+            }
+        }
+    }
+
+    private void RotateBody(Transform model, AstraBody body, double elapsed)
+    {
+        float angle = (float)((body.AngularSpeed * elapsed) % 360.0);
+        model.Rotate(Vector3.up, angle, Space.World);
+    }
+    private void DrawMoon(Sputnicplanet _sp)
+    {
+        Vector3 offset = new Vector3(
+            (float)(_sp.X * SceneUnitsPerKm),
+            0f,
+            (float)(_sp.Y * SceneUnitsPerKm));
+
+        moonModel.position = earthModel.position + offset;
+    }
+
+    private void DrawShip(Spacecraft _ship)
+    {
+        Vector3 offset = new Vector3(
+            (float)(_ship.X * SceneUnitsPerKm),
+            0f,
+            (float)(_ship.Y * SceneUnitsPerKm));
+
+        if (_ship == _ship1)
+        {
+            SpaseShip1_blue.position = earthModel.position + offset;
+        }
+        else if (_ship == _ship2)
+        {
+            SpaseShip2_red.position = earthModel.position + offset;
+        }
+    }
+
     [ContextMenu("Set model sizes")]
     private void SetModelSizes()
     {
@@ -191,111 +491,5 @@ public class OrbitView : MonoBehaviour
 #endif
         }
     }
-
-    private void CreateSolarSystem()
-    {
-        _sun.AngularSpeed = 0.00017;
-        _planetModels.Add(_earth, earthModel);
-        _planetDistances.Add(_earth, 26f);
-
-        // Расстояния для расчёта — в км, последнее число — радиус орбиты на экране.
-        AddPlanet(mercuryModel, "Mercury", 10, 3.30e23, 2440, 57910000, 12f);
-        AddPlanet(venusModel, "Venus", 11, 4.87e24, 6052, 108200000, 18f);
-        AddPlanet(marsModel, "Mars", 12, 6.42e23, 3390, 227940000, 36f);
-        AddPlanet(jupiterModel, "Jupiter", 13, 1.898e27, 69911, 778600000, 48f);
-        AddPlanet(saturnModel, "Saturn", 14, 5.68e26, 58232, 1433500000, 64f);
-        AddPlanet(uranusModel, "Uranus", 15, 8.68e25, 25362, 2872500000, 82f);
-        AddPlanet(neptuneModel, "Neptune", 16, 1.024e26, 24622, 4495100000, 100f);
-        DrawSolarSystem();
-    }
-
-    private void AddPlanet(Transform model, string name, int id, double massa, double radius,
-        double distanceKm, float sceneDistance)
-    {
-        double speed = Math.Sqrt(Orbit.G * _sun.Massa / distanceKm);
-        StateVector start = new StateVector(
-            new Vector2D(distanceKm, 0),
-            new Vector2D(0, speed));
-        Planet planet = new Planet(id, massa, radius, name, new Orbit(_sun, start));
-        planet.AngularSpeed = 0.00015;
-        _sun.AddOrbBody(planet);
-        _planetModels.Add(planet, model);
-        _planetDistances.Add(planet, sceneDistance);
-    }
-
-    private void UpdateSolarSystem(double elapsed)
-    {
-        foreach (var item in _planetModels)
-        {
-            Planet planet = item.Key;
-            StateVector current = new StateVector(new Vector2D(planet.X, planet.Y), planet.V);
-            StateVector next = planet.Orbit.Advance(current, elapsed);
-            planet.UpdateState(next.CoordinatKm, next.SpeedKm);
-            if (planet != _earth && item.Value != null)
-            {
-                RotateBody(item.Value, planet, elapsed);
-            }
-        }
-        if (sunModel != null)
-        {
-            RotateBody(sunModel, _sun, elapsed);
-        }
-        DrawSolarSystem();
-    }
-
-    private Vector3 PlanetOffset(Planet planet)
-    {
-        Vector2D start = planet.Orbit.Start.CoordinatKm;
-        double startDistance = Math.Sqrt(start.X * start.X + start.Y * start.Y);
-        double scale = _planetDistances[planet] / startDistance;
-        return new Vector3((float)(planet.X * scale), 0f,
-            (float)(planet.Y * scale));
-    }
-
-    private void DrawSolarSystem()
-    {
-        // Солнце — неподвижный центр, все планеты движутся относительно него.
-        Vector3 sunPosition = sunModel.position;
-        foreach (var item in _planetModels)
-        {
-            if (item.Value != null)
-            {
-                item.Value.position = sunPosition + PlanetOffset(item.Key);
-            }
-        }
-    }
-
-    private void RotateBody(Transform model, AstraBody body, double elapsed)
-    {
-        float angle = (float)((body.AngularSpeed * elapsed) % 360.0);
-        model.Rotate(Vector3.up, angle, Space.World);
-    }
-    private void DrawMoon(Sputnicplanet _sp)
-    {
-        Vector3 offset = new Vector3(
-            (float)(_sp.X * SceneUnitsPerKm),
-            0f,
-            (float)(_sp.Y * SceneUnitsPerKm));
-
-        moonModel.position = earthModel.position + offset;
-    }
-
-    private void DrawShip(Spacecraft _ship)
-    {
-        Vector3 offset = new Vector3(
-            (float)(_ship.X * SceneUnitsPerKm),
-            0f,
-            (float)(_ship.Y * SceneUnitsPerKm));
-
-        if (_ship == _ship1)
-        {
-            SpaseShip1_blue.position = earthModel.position + offset;
-        }
-        else if (_ship == _ship2)
-        {
-            SpaseShip2_red.position = earthModel.position + offset;
-        }
-    }
 }
-
 
