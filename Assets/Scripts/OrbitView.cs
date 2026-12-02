@@ -27,6 +27,8 @@ public class OrbitView : MonoBehaviour
     private readonly SimulationClock _chasy = new SimulationClock();
     private double _tempBeforePause;
     private Star _sun;
+    private Transform _camera;
+    private Vector3 _cameraOffset;
 
     private readonly Dictionary<Planet, Transform> _planetModels = new Dictionary<Planet, Transform>();
     private readonly Dictionary<Planet, float> _planetDistances = new Dictionary<Planet, float>();
@@ -56,6 +58,24 @@ public class OrbitView : MonoBehaviour
             return;
         }
 
+        Material skybox = Resources.Load<Material>("SpaceSkybox");
+        if (skybox != null)
+        {
+            RenderSettings.skybox = skybox;
+        }
+        else
+        {
+            Debug.LogError("Не найден материал Resources/SpaceSkybox.", this);
+        }
+
+        Camera mainCamera = Camera.main;
+        if (mainCamera != null)
+        {
+            mainCamera.clearFlags = CameraClearFlags.Skybox;
+            _camera = mainCamera.transform;
+            _cameraOffset = _camera.position - earthModel.position;
+        }
+
         _chasy.SetTemp(simulatedSecondsPerSecond);
         _tempBeforePause = Math.Max(1, simulatedSecondsPerSecond);
         CreateSolarSystem();
@@ -79,6 +99,14 @@ public class OrbitView : MonoBehaviour
         UpdateEarthBodies(elapsed);
         DrawSolarSystem();
         DrawEarthBodies();
+    }
+
+    private void LateUpdate()
+    {
+        if (_earth != null && _camera != null)
+        {
+            _camera.position = earthModel.position + _cameraOffset;
+        }
     }
 
     private void OnGUI()
@@ -492,4 +520,6 @@ public class OrbitView : MonoBehaviour
         }
     }
 }
+
+
 
