@@ -1,5 +1,3 @@
-using UnityEngine;
-
 public readonly struct Vector2D
 {
     public double X { get; }

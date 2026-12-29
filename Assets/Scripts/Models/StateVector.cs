@@ -1,5 +1,3 @@
-using UnityEngine;
-
 public readonly struct StateVector
 {
     public Vector2D CoordinatKm { get; }

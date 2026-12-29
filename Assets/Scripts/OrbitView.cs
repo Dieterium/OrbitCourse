@@ -10,6 +10,7 @@ public class OrbitView : MonoBehaviour
     private const double spaceShip2Km = 223300;
 
     private const double SceneUnitsPerKm = 4.0 / MoonOrbitKm;
+    private const float UiScale = 1.5f;
 
     [SerializeField] private Transform sunModel;
     [SerializeField] private Transform mercuryModel;
@@ -25,14 +26,25 @@ public class OrbitView : MonoBehaviour
     [SerializeField] private Transform SpaseShip2_red;
     [SerializeField] private float simulatedSecondsPerSecond = 5000000f;
 
-    [SerializeField] private double maxOzhidanieSek = 86400;
-    [SerializeField] private double maxPerehodSek = 86400;
-    [SerializeField] private double stepSek = 60;
+    [SerializeField] private double maxOzhidanieSek = 1500000;
+    [SerializeField] private double maxPerehodSek = 900000;
+    [SerializeField] private double stepSek = 300;
 
     private SimulationSession _seans;
     private MainWindow _window;
     private OrbBody _selectedBody;
     private Orbit _selectedOrbit;
+    private Orbit _ship1StartOrbit;
+    private Orbit _ship2StartOrbit;
+    private Transform _flyLineObject;
+    private LineRenderer _flyLine;
+    private Material _flyMaterial;
+    private bool _flyDirty;
+    private readonly List<Vector3> _flyPoints = new List<Vector3>();
+    private string _message = "Выберите орбиту мыши: жёлтая линия — выбранная орбита, зелёная — рассчитанная траектория перехода.";
+    private bool _helpVisible;
+    private string _helpText = "";
+    private Vector2 _helpScroll;
     private readonly Dictionary<Orbit, LineRenderer> _orbitRenderers = new Dictionary<Orbit, LineRenderer>();
     private readonly Dictionary<Orbit, OrbBody> _orbitBodies = new Dictionary<Orbit, OrbBody>();
     private readonly Dictionary<Orbit, Color> _orbitColors = new Dictionary<Orbit, Color>();
@@ -88,9 +100,25 @@ public class OrbitView : MonoBehaviour
             _cameraOffset = _camera.position - earthModel.position;
         }
 
+        // Страховка от старых значений, сохранённых в сцене: иначе переход может не находиться.
+        if (maxOzhidanieSek < 1500000)
+        {
+            maxOzhidanieSek = 1500000;
+        }
+        if (maxPerehodSek < 900000)
+        {
+            maxPerehodSek = 900000;
+        }
+        if (stepSek < 120 || stepSek > 900000)
+        {
+            stepSek = 300;
+        }
+
         _tempBeforePause = Math.Max(1, simulatedSecondsPerSecond);
         CreateSolarSystem();
         CreateEarthBodies();
+        _ship1StartOrbit = _ship1.Orbit;
+        _ship2StartOrbit = _ship2.Orbit;
         _seans = new SimulationSession(_ship1, _ship2, maxOzhidanieSek, maxPerehodSek, stepSek);
         _window = new MainWindow(this, _seans, _earth);
         _window.WriteTemp(simulatedSecondsPerSecond);
@@ -107,7 +135,14 @@ public class OrbitView : MonoBehaviour
         }
 
         double previousTime = _seans.TimeSek;
-        _seans.Step(Time.unscaledDeltaTime);
+        if (_window != null)
+        {
+            _window.NaKadr(Time.unscaledDeltaTime);
+        }
+        else
+        {
+            _seans.Step(Time.unscaledDeltaTime);
+        }
         double elapsed = _seans.TimeSek - previousTime;
         UpdateSolarSystem(elapsed);
         UpdateEarthBodies(elapsed);
@@ -126,6 +161,7 @@ public class OrbitView : MonoBehaviour
         {
             Click(mouse.position.ReadValue());
         }
+        UpdateFlyLine();
     }
 
     private void OnDestroy()
@@ -143,7 +179,16 @@ public class OrbitView : MonoBehaviour
             return;
         }
 
-        GUILayout.BeginArea(new Rect(12, 12, 494, 130), GUI.skin.box);
+        Matrix4x4 oldMatrix = GUI.matrix;
+        GUI.matrix = Matrix4x4.Scale(new Vector3(UiScale, UiScale, 1f));
+        DrawGui();
+        GUI.matrix = oldMatrix;
+    }
+
+    // Интерфейс рисуется в логических координатах и увеличивается через GUI.matrix.
+    private void DrawGui()
+    {
+        GUILayout.BeginArea(ControlRect(), GUI.skin.box);
         double speed = _seans.Mnozhitel;
         if (speed == 0)
         {
@@ -157,7 +202,7 @@ public class OrbitView : MonoBehaviour
         {
             pauseText = "Продолжить";
         }
-        if (GUILayout.Button(pauseText, GUILayout.Height(42)))
+        if (GUILayout.Button(pauseText, GUILayout.Height(36)))
         {
             if (_seans.Mnozhitel == 0)
             {
@@ -169,7 +214,7 @@ public class OrbitView : MonoBehaviour
                 _window.WriteTemp(0);
             }
         }
-        if (GUILayout.Button("Медленнее ÷2", GUILayout.Height(42)))
+        if (GUILayout.Button("Медленнее ÷2", GUILayout.Height(36)))
         {
             speed = Math.Max(1, speed / 2);
             _tempBeforePause = speed;
@@ -178,7 +223,7 @@ public class OrbitView : MonoBehaviour
                 _window.WriteTemp(speed);
             }
         }
-        if (GUILayout.Button("Быстрее ×2", GUILayout.Height(42)))
+        if (GUILayout.Button("Быстрее ×2", GUILayout.Height(36)))
         {
             speed = Math.Min(5000000, speed * 2);
             _tempBeforePause = speed;
@@ -188,6 +233,39 @@ public class OrbitView : MonoBehaviour
             }
         }
         GUILayout.EndHorizontal();
+        if (GUILayout.Button("Создать новую попытку", GUILayout.Height(28)))
+        {
+            if (_window != null)
+            {
+                _window.NewTry();
+            }
+        }
+        GUILayout.BeginHorizontal();
+        if (GUILayout.Button("Сохранить", GUILayout.Height(28)))
+        {
+            if (_window != null)
+            {
+                _window.Save();
+            }
+        }
+        if (GUILayout.Button("Выход", GUILayout.Height(28)))
+        {
+            if (_window != null)
+            {
+                _window.Exit();
+            }
+        }
+        if (GUILayout.Button("Справка", GUILayout.Height(28)))
+        {
+            if (_window != null)
+            {
+                _window.Spravka();
+            }
+        }
+        GUILayout.EndHorizontal();
+        GUIStyle statusStyle = new GUIStyle(GUI.skin.label);
+        statusStyle.wordWrap = true;
+        GUILayout.Label(_message, statusStyle);
         GUILayout.EndArea();
         GUILayout.BeginArea(InfoRect(), GUI.skin.box);
         GUILayout.Label("ВЫБРАННЫЙ ОБЪЕКТ");
@@ -226,25 +304,215 @@ public class OrbitView : MonoBehaviour
             GUILayout.Space(8);
             if (body.Orbit.CentralBody == _earth)
             {
-                GUILayout.Label("Начальная орбита передана в сеанс. Управляемый корабль — синий, цель — красный.", text);
+                if (body == _ship1)
+                {
+                    GUILayout.Label("Начальная орбита передана в сеанс. Управляемый корабль — выбранный, цель — "
+                        + _ship2.Specification + ".", text);
+                }
+                else if (body == _ship2)
+                {
+                    GUILayout.Label("Начальная орбита передана в сеанс. Управляемый корабль — выбранный, цель — "
+                        + _ship1.Specification + ".", text);
+                }
+                else
+                {
+                    GUILayout.Label("Начальная орбита передана в сеанс. Управляемый корабль — синий, цель — красный.", text);
+                }
             }
             else
             {
-                GUILayout.Label("Для сближения выбери орбиту вокруг Земли.", text);
+                GUILayout.Label("Для сближения выбери орбиту корабля вокруг Земли.", text);
             }
         }
         GUILayout.EndArea();
+
+        if (_helpVisible)
+        {
+            GUILayout.BeginArea(HelpRect(), GUI.skin.box);
+            GUILayout.Label("СПРАВКА");
+            _helpScroll = GUILayout.BeginScrollView(_helpScroll, GUILayout.ExpandHeight(true));
+            GUIStyle helpStyle = new GUIStyle(GUI.skin.label);
+            helpStyle.wordWrap = true;
+            GUILayout.Label(_helpText, helpStyle);
+            GUILayout.EndScrollView();
+            if (GUILayout.Button("Закрыть", GUILayout.Height(30)))
+            {
+                _helpVisible = false;
+            }
+            GUILayout.EndArea();
+        }
+    }
+
+    private Rect ControlRect()
+    {
+        return new Rect(12, 12, 494, 266);
+    }
+
+    private static float UiWidth
+    {
+        get { return Screen.width / UiScale; }
+    }
+
+    private static float UiHeight
+    {
+        get { return Screen.height / UiScale; }
     }
 
     private Rect InfoRect()
     {
-        float width = Mathf.Min(340, Screen.width * 0.42f);
+        float width = Mathf.Min(340, UiWidth * 0.42f);
         float y = 12;
-        if (Screen.width < 870)
+        if (UiWidth < 870)
         {
-            y = 154;
+            y = ControlRect().yMax + 12;
         }
-        return new Rect(Screen.width - width - 12, y, width, Mathf.Min(490, Screen.height - y - 12));
+        float height = Mathf.Min(490, UiHeight - y - 12);
+        if (height < 160)
+        {
+            height = 160;
+        }
+        return new Rect(UiWidth - width - 12, y, width, height);
+    }
+
+    private Rect HelpRect()
+    {
+        float width = Mathf.Min(760, UiWidth - 40);
+        float height = Mathf.Min(560, UiHeight - 40);
+        if (width < 200)
+        {
+            width = UiWidth;
+        }
+        if (height < 150)
+        {
+            height = UiHeight;
+        }
+        return new Rect((UiWidth - width) / 2f, (UiHeight - height) / 2f, width, height);
+    }
+
+    public OrbBody SelectedBody
+    {
+        get { return _selectedBody; }
+    }
+
+    public void ShowMessage(string text)
+    {
+        _message = text ?? "";
+    }
+
+    public void ShowHelp(string text)
+    {
+        _helpText = text ?? "";
+        _helpVisible = true;
+        _helpScroll = Vector2.zero;
+    }
+
+    // Добавляет точку к зелёной линии рассчитанной траектории полёта (относительно Земли).
+    public void DrawFly((double X, double Y) tochka)
+    {
+        if (double.IsNaN(tochka.X) || double.IsInfinity(tochka.X)
+            || double.IsNaN(tochka.Y) || double.IsInfinity(tochka.Y))
+        {
+            return;
+        }
+        if (_flyLine == null)
+        {
+            if (_orbitLines == null)
+            {
+                return;
+            }
+            if (_flyMaterial == null)
+            {
+                _flyMaterial = Resources.Load<Material>("OrbitLine");
+                if (_flyMaterial == null)
+                {
+                    _flyMaterial = _orbitMaterial;
+                }
+            }
+            GameObject flyObject = new GameObject("Flight trajectory");
+            flyObject.transform.SetParent(_orbitLines, false);
+            _flyLineObject = flyObject.transform;
+            _flyLine = flyObject.AddComponent<LineRenderer>();
+            _flyLine.sharedMaterial = _flyMaterial;
+            _flyLine.useWorldSpace = false;
+            _flyLine.loop = false;
+            _flyLine.startWidth = 0.03f;
+            _flyLine.endWidth = 0.03f;
+            _flyLine.startColor = new Color(0.25f, 1f, 0.35f);
+            _flyLine.endColor = new Color(0.25f, 1f, 0.35f);
+            _flyLine.numCornerVertices = 2;
+            _flyLine.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            _flyLine.receiveShadows = false;
+            _flyPoints.Clear();
+        }
+        Vector3 point = new Vector3(
+            (float)(tochka.X * SceneUnitsPerKm), 0f, (float)(tochka.Y * SceneUnitsPerKm));
+        _flyPoints.Add(point);
+        _flyDirty = true;
+    }
+
+    // Обновляет линию траектории один раз за кадр, после приёма всех точек.
+    private void UpdateFlyLine()
+    {
+        if (!_flyDirty || _flyLine == null)
+        {
+            return;
+        }
+        _flyLine.positionCount = _flyPoints.Count;
+        _flyLine.SetPositions(_flyPoints.ToArray());
+        _flyDirty = false;
+    }
+
+    public void ClearFly()
+    {
+        if (_flyLineObject != null)
+        {
+            _flyLineObject.gameObject.SetActive(false);
+            Destroy(_flyLineObject.gameObject);
+        }
+        _flyLineObject = null;
+        _flyLine = null;
+        _flyDirty = false;
+        _flyPoints.Clear();
+    }
+
+    // Возвращает тела в начальное положение и перерисовывает исходные орбиты.
+    public void ResetAttemptView()
+    {
+        ClearFly();
+        _helpVisible = false;
+        if (_ship1StartOrbit != null)
+        {
+            _ship1.ChangeOrbit(_ship1StartOrbit);
+        }
+        if (_ship2StartOrbit != null)
+        {
+            _ship2.ChangeOrbit(_ship2StartOrbit);
+        }
+        foreach (Planet planet in _sun.Planets)
+        {
+            ResetBodyToStart(planet);
+        }
+        foreach (Sputnicplanet sp in _earth.orbBodsySputnicplanet)
+        {
+            ResetBodyToStart(sp);
+        }
+        foreach (Spacecraft craft in _earth.orbBodysSpacecraft)
+        {
+            ResetBodyToStart(craft);
+        }
+        DrawOrbit();
+        DrawSolarSystem();
+        DrawEarthBodies();
+    }
+
+    private static void ResetBodyToStart(OrbBody body)
+    {
+        if (body == null || body.Orbit == null)
+        {
+            return;
+        }
+        StateVector start = body.Orbit.Start;
+        body.UpdateState(start.CoordinatKm, start.SpeedKm);
     }
 
     public Orbit SearchOrbit(Vector2 tochka)
@@ -292,8 +560,12 @@ public class OrbitView : MonoBehaviour
 
     private void Click(Vector2 tochka)
     {
-        Vector2 guiPoint = new Vector2(tochka.x, Screen.height - tochka.y);
-        if (new Rect(12, 12, 494, 130).Contains(guiPoint) || InfoRect().Contains(guiPoint))
+        if (_helpVisible)
+        {
+            return;
+        }
+        Vector2 guiPoint = new Vector2(tochka.x / UiScale, (Screen.height - tochka.y) / UiScale);
+        if (ControlRect().Contains(guiPoint) || InfoRect().Contains(guiPoint))
         {
             return;
         }
@@ -327,7 +599,7 @@ public class OrbitView : MonoBehaviour
             new StateVector(new Vector2D(_selectedBody.X, _selectedBody.Y), _selectedBody.V));
         if (OrbitSelected != null)
         {
-            OrbitSelected(this, new OrbitSelectedEvent(selected));
+            OrbitSelected(this, new OrbitSelectedEvent(selected, _selectedBody));
         }
     }
 
@@ -426,8 +698,14 @@ public class OrbitView : MonoBehaviour
         {
             UpdateBody(sp, elapsed);
         }
+        Spacecraft controlled = _seans != null ? _seans.UpravlyaemyKorabl : null;
         foreach (Spacecraft craft in _earth.orbBodysSpacecraft)
         {
+            // После расчёта сближения управляемым кораблём (синим или красным) двигает сеанс.
+            if (craft == controlled && _seans != null && _seans.Rezultat != null)
+            {
+                continue;
+            }
             UpdateBody(craft, elapsed);
         }
         RotateBody(moonModel, _moon, elapsed);

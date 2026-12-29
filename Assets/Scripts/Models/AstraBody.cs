@@ -1,5 +1,3 @@
-using UnityEngine;
-
 public abstract class AstraBody
 {
     private readonly int _id;

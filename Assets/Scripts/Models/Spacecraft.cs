@@ -1,5 +1,3 @@
-using UnityEngine;
-
 public class Spacecraft : OrbBody
 {
     public Spacecraft(
