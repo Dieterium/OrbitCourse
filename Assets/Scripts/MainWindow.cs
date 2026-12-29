@@ -101,7 +101,8 @@ public class MainWindow : IDisposable
 
     private void OrbitSelect(object sender, OrbitSelectedEvent e)
     {
-        if (e.Orbita.CentralBody == _centralBody)
+        // Сближение считается только для двух кораблей; Луна и планеты — только справочные сведения.
+        if (e.Orbita.CentralBody == _centralBody && e.Telo is Spacecraft)
         {
             _ekran.ClearFly();
             _ekran.ShowMessage("Расчёт точки перехода и траектории сближения...");

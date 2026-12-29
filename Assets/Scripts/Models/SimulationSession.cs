@@ -72,6 +72,11 @@ public class SimulationSession
         {
             throw new ArgumentNullException("orbita");
         }
+        // Переход считается только для кораблей; Луна и планеты не участвуют в сближении.
+        if (vybrannoeTelo != null && !(vybrannoeTelo is Spacecraft))
+        {
+            return;
+        }
 
         if (vybrannoeTelo != null && ReferenceEquals(vybrannoeTelo, _red) && _red is Spacecraft)
         {
